@@ -5,7 +5,7 @@
 
 // Global state to store parsed excel data
 let odData = [];
-let isDataLoaded = false;
+let isDataLoaded = true; // Set directly to true, as we now fetch on-demand!
 
 // DOM Elements
 const regInput = document.getElementById('reg-input');
@@ -17,8 +17,6 @@ const resultsDiv = document.getElementById('results');
 document.addEventListener('DOMContentLoaded', init);
 
 function init() {
-    // Attempt to load the data file automatically on startup
-    loadData();
 
     // Input handlers
     regInput.addEventListener('input', handleInput);
@@ -53,75 +51,7 @@ function handleInput(e) {
  * 3. Copy the Spreadsheet ID from the URL
  *    (e.g., docs.google.com/spreadsheets/d/THIS_IS_THE_ID/edit)
  */
-const GOOGLE_SHEET_ID = "15-D6J4Z0F8GYs-bbx35B8DUvlzPmAsjmTIbCmudNdtY"; // Paste your Google Sheet ID here
-const GOOGLE_SHEET_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/export?format=csv`;
 
-async function loadData() {
-    try {
-        if (!GOOGLE_SHEET_ID) {
-            console.warn("No Google Sheet ID provided. Falling back to local data.xlsx or placeholder data.");
-            await loadLocalExcelData();
-            return;
-        }
-
-        // Attach a timestamp to the URL to bypass the browser cache and get real-time data
-        const response = await fetch(GOOGLE_SHEET_URL + "&_=" + new Date().getTime());
-        if (!response.ok) throw new Error("Failed to fetch Google Sheet");
-        
-        const text = await response.text();
-        
-        // Simple and safe CSV parser to prevent date mangling by SheetJS
-        const rows = text.split('\n');
-        if (rows.length > 0) {
-            const headers = rows[0].split(',').map(h => h.trim().toLowerCase().replace(/\s+/g, ''));
-            
-            odData = [];
-            for (let i = 1; i < rows.length; i++) {
-                if (!rows[i].trim()) continue;
-                
-                // Handle basic CSV commas
-                const cols = rows[i].split(',');
-                const obj = {};
-                
-                for(let j = 0; j < headers.length; j++) {
-                    obj[headers[j]] = cols[j] ? cols[j].trim() : "";
-                }
-                odData.push(obj);
-            }
-        }
-
-        isDataLoaded = true;
-        console.log("Google Sheets data loaded successfully.");
-    } catch (error) {
-        console.error("Error loading data:", error);
-        loadPlaceholderData();
-    }
-}
-
-async function loadLocalExcelData() {
-    try {
-        const response = await fetch('data.xlsx');
-        if (!response.ok) {
-            loadPlaceholderData(); 
-            return;
-        }
-        const arrayBuffer = await response.arrayBuffer();
-        const workbook = XLSX.read(arrayBuffer, { type: 'array' });
-        const worksheet = workbook.Sheets[workbook.SheetNames[0]];
-        const json = XLSX.utils.sheet_to_json(worksheet, { defval: "" });
-        
-        odData = json.map(row => {
-            const normalized = {};
-            for (let key in row) {
-                normalized[key.toLowerCase().replace(/\s+/g, '')] = row[key];
-            }
-            return normalized;
-        });
-        isDataLoaded = true;
-    } catch (error) {
-        loadPlaceholderData();
-    }
-}
 
 /**
  * Loads some dummy data if the excel file isn't uploaded yet so you can test the UI
@@ -148,7 +78,7 @@ function formatDate(dateValue) {
 /**
  * Main Search Function
  */
-function searchOD() {
+async function searchOD() {
     const query = regInput.value.trim().toUpperCase();
 
     // Validation
@@ -158,21 +88,37 @@ function searchOD() {
         return;
     }
     
-    if (query.length < 10) { // Allowing slightly shorter just in case, though 15 is expected
+    if (query.length < 10) { 
         showError("Register number seems too short");
         regInput.classList.add('error');
         return;
     }
 
-    // Filter data based on query
-    // We check various common key names that might be in the excel:
-    // 'registernumber', 'regno', 'register', 'registerno', 'registrationnumber'
-    const studentRecords = odData.filter(row => {
-        const rowReg = String(row.registernumber || row.regno || row.register || row.registerno || row.registrationnumber || "").toUpperCase();
-        return rowReg === query;
-    });
+    // Update UI to show loading state
+    const originalBtnText = searchBtn.innerHTML;
+    searchBtn.innerHTML = '<span>Searching...</span>';
+    searchBtn.disabled = true;
 
-    displayResults(query, studentRecords);
+    try {
+        // We now fetch EXACTLY what we need from our secure backend API,
+        // preventing anyone from downloading the full CSV.
+        const response = await fetch(`/api/search?reg=${encodeURIComponent(query)}`);
+        
+        if (!response.ok) {
+            throw new Error("API responded with an error.");
+        }
+
+        const studentRecords = await response.json();
+        displayResults(query, studentRecords);
+
+    } catch (err) {
+        console.error("Search Error:", err);
+        showError("Servers are currently busy or unavailable. Please try again later.");
+    } finally {
+        // Restore button state
+        searchBtn.innerHTML = originalBtnText;
+        searchBtn.disabled = false;
+    }
 }
 
 function displayResults(query, records) {
